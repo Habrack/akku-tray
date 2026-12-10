@@ -1,25 +1,31 @@
 # AkkuTray
 
-Leichtgewichtiges Windows-System-Tray-Tool, das den Akkustand drahtloser Geräte direkt in der Taskleiste anzeigt — ohne Installation und ohne externe Abhängigkeiten (.NET Framework 4.x).
+A lightweight, zero-dependency Windows system tray utility that displays live battery levels of your wireless devices right in the taskbar.
 
-## Funktionen
-- **Universelle Geräte-Erkennung:**
-  - **Windows Bluetooth / BLE:** Erkennt beliebige Bluetooth-Geräte mit Windows-Akkuanzeige (Headsets, Kopfhörer, Mäuse, Tastaturen, Controller usw.).
-  - **Logitech HID++ 2.0:** Erkennt kompatible Logitech-Geräte über Bolt-, Unifying-, Lightspeed-Empfänger oder direkt per USB.
-  - **Jabra USB / Link-Dongle:** Nutzt optional die installierte `libjabra.dll` (falls Jabra Direct vorhanden ist), mit automatischer Duplikat-Erkennung gegenüber Bluetooth.
-- **Individuelle Taskleisten-Symbole:** Ein farbcodiertes Symbol mit Prozentzahl, Akkubalken, Ladesymbol und Geräte-Piktogramm pro ausgewähltem Gerät.
-- **Einstellungen-Dialog:** Rechtsklick auf ein Symbol → *Einstellungen...* (oder Doppelklick):
-  - Erkannte Geräte einzeln an- und abwählen
-  - Warnschwelle für niedrigen Akku und Abfrage-Intervall konfigurieren
-  - **Mit Windows starten:** Kopiert `AkkuTray.exe` automatisch nach `%LOCALAPPDATA%\AkkuTray\AkkuTray.exe` und verwaltet den Benutzer-Autostart (`HKCU\...\Run`).
-- **Dauerhafte Konfiguration:** Einstellungen und Geräte-Auswahl werden unter `%LOCALAPPDATA%\AkkuTray\config.ini` gespeichert.
+## Features
 
-## Kompilieren
+- **Universal Device Discovery:**
+  - **Windows Bluetooth / BLE:** Automatically detects any Bluetooth device reporting battery levels to Windows (headsets, headphones, mice, keyboards, gamepads, etc.).
+  - **Logitech HID++ 2.0:** Reads battery and charging status from compatible Logitech devices via Bolt, Unifying, Lightspeed receivers, or direct USB.
+  - **Jabra USB / Link Dongles:** Optional support via `libjabra.dll` (when Jabra Direct is installed), with automatic deduplication against Bluetooth.
+- **Per-Device Taskbar Icons:** Renders a crisp, color-coded icon with percentage, battery bar, charging indicator, and device glyph for each selected device.
+- **Settings Dialog:** Right-click any tray icon → *Settings...* (or double-click an icon):
+  - Select or deselect which detected devices appear in the taskbar
+  - Switch UI language between **English**, **German (Deutsch)**, or **Automatic (System)**
+  - Configure low-battery warning threshold and polling interval
+  - **Start with Windows:** Automatically copies `AkkuTray.exe` to `%LOCALAPPDATA%\AkkuTray\AkkuTray.exe` and manages the per-user autostart entry (`HKCU\...\Run`).
+- **Persistent Configuration:** Device visibility and preferences are stored in `%LOCALAPPDATA%\AkkuTray\config.ini`.
 
-Benötigt nur den in Windows integrierten C#-Compiler (`csc.exe` aus .NET Framework 4.x):
+## Download & Run
+
+Download the latest `AkkuTray.exe` from the [Releases](https://github.com/Habrack/akku-tray/releases) page and run it — no installer or extra runtime required (uses Windows' built-in .NET Framework 4.x).
+
+## Build from Source
+
+Requires only the built-in Windows C# compiler (`csc.exe` from .NET Framework 4.x):
 
 ```powershell
 .\build.ps1
 ```
 
-Anschließend einfach `AkkuTray.exe` starten.
+Then launch `AkkuTray.exe`.

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -24,6 +25,15 @@ namespace AkkuTray
         Gamepad
     }
 
+    public enum BatteryState
+    {
+        Discharging,
+        Charging,
+        Full,
+        Low,
+        Bluetooth
+    }
+
     public class BatteryDevice
     {
         public string Id;
@@ -34,7 +44,89 @@ namespace AkkuTray
         public bool IsCharging;
         public bool IsConnected;
         public DateTime LastUpdated;
-        public string StatusText;
+        public BatteryState State;
+    }
+
+    // =========================================================================
+    // Localization (German / English, with system auto-detection)
+    // =========================================================================
+    static class Loc
+    {
+        static string _langSetting = "auto"; // "auto", "de", "en"
+
+        public static string LanguageSetting
+        {
+            get { return _langSetting; }
+            set
+            {
+                string v = (value ?? "auto").Trim().ToLowerInvariant();
+                if (v != "de" && v != "en") v = "auto";
+                _langSetting = v;
+            }
+        }
+
+        public static bool IsGerman
+        {
+            get
+            {
+                if (_langSetting == "de") return true;
+                if (_langSetting == "en") return false;
+                return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("de", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public static string FormatState(BatteryState state)
+        {
+            switch (state)
+            {
+                case BatteryState.Charging: return T("state_charging");
+                case BatteryState.Full: return T("state_full");
+                case BatteryState.Low: return T("state_low");
+                case BatteryState.Bluetooth: return "Bluetooth";
+                default: return T("state_battery");
+            }
+        }
+
+        public static string T(string key)
+        {
+            bool de = IsGerman;
+            switch (key)
+            {
+                case "settings_title": return de ? "AkkuTray — Einstellungen" : "AkkuTray — Settings";
+                case "settings_header": return de ? "Erkannte Akkugeräte (Haken = in der Taskleiste anzeigen):" : "Detected battery devices (checked = show in taskbar):";
+                case "col_device": return de ? "Gerät" : "Device";
+                case "col_source": return de ? "Quelle" : "Source";
+                case "col_status": return "Status";
+                case "btn_scan": return de ? "Jetzt neu suchen" : "Scan now";
+                case "btn_scanning": return de ? "Suche läuft..." : "Scanning...";
+                case "btn_forget_offline": return de ? "Offline-Geräte entfernen" : "Remove offline devices";
+                case "chk_autostart": return de ? "Mit Windows starten (kopiert EXE nach AppData\\Local\\AkkuTray)" : "Start with Windows (copies EXE to AppData\\Local\\AkkuTray)";
+                case "chk_low_warn": return de ? "Warnung bei niedrigem Akku unter:" : "Low battery warning below:";
+                case "lbl_interval": return de ? "Aktualisieren alle:" : "Refresh every:";
+                case "lbl_seconds": return de ? "Sekunden" : "seconds";
+                case "lbl_language": return de ? "Sprache / Language:" : "Language / Sprache:";
+                case "lang_auto": return de ? "Automatisch (System)" : "Automatic (System)";
+                case "btn_close": return de ? "Schließen" : "Close";
+                case "menu_no_devices": return de ? "Keine Akkugeräte erkannt" : "No battery devices detected";
+                case "menu_settings": return de ? "Einstellungen..." : "Settings...";
+                case "menu_refresh": return de ? "Jetzt aktualisieren" : "Refresh now";
+                case "menu_exit": return de ? "Beenden" : "Exit";
+                case "fallback_tooltip": return de ? "AkkuTray — Rechtsklick für Einstellungen" : "AkkuTray — Right-click for Settings";
+                case "status_offline_standby": return "Offline / Standby";
+                case "status_offline": return "Offline";
+                case "status_last_seen": return de ? "Stand" : "Last seen";
+                case "state_charging": return de ? "Lädt" : "Charging";
+                case "state_full": return de ? "Voll geladen" : "Fully charged";
+                case "state_low": return de ? "Akku schwach" : "Low battery";
+                case "state_battery": return de ? "Akku" : "Battery";
+                case "warn_low_title": return de ? "Akku niedrig: " : "Low battery: ";
+                case "err_autostart": return de ? "Autostart konnte nicht geändert werden: " : "Could not update autostart: ";
+                case "bt_generic_name": return de ? "Bluetooth-Gerät" : "Bluetooth Device";
+                case "logi_generic_name": return de ? "Logitech-Gerät" : "Logitech Device";
+                case "jabra_generic_name": return de ? "Jabra-Gerät" : "Jabra Device";
+                default: return key;
+            }
+        }
     }
 
     // =========================================================================
@@ -49,6 +141,7 @@ namespace AkkuTray
         public bool LowBatteryWarning = true;
         public int LowBatteryThreshold = 20;
         public int PollIntervalSeconds = 30;
+        public string Language = "auto"; // "auto", "de", "en"
 
         public static string GetAppDataDir()
         {
@@ -98,6 +191,11 @@ namespace AkkuTray
                         int n;
                         if (int.TryParse(val, out n)) cfg.PollIntervalSeconds = Math.Max(10, Math.Min(600, n));
                     }
+                    else if (key == "Language")
+                    {
+                        string lv = val.ToLowerInvariant();
+                        if (lv == "auto" || lv == "de" || lv == "en") cfg.Language = lv;
+                    }
                     else if (key == "Hidden")
                     {
                         if (!string.IsNullOrEmpty(val)) cfg.HiddenDeviceIds.Add(val);
@@ -130,7 +228,8 @@ namespace AkkuTray
 
                 var lines = new List<string>
                 {
-                    "# AkkuTray Konfiguration",
+                    "# AkkuTray Configuration",
+                    "Language=" + Language,
                     "LowBatteryWarning=" + LowBatteryWarning,
                     "LowBatteryThreshold=" + LowBatteryThreshold,
                     "PollIntervalSeconds=" + PollIntervalSeconds
@@ -161,7 +260,7 @@ namespace AkkuTray
             string n = name.ToLowerInvariant();
             if (n.Contains("mouse") || n.Contains("maus") || n.Contains("mx master") || n.Contains("mx anywhere") || n.Contains("mx vertical") || n.Contains("lift") || n.Contains("trackball") || n.Contains("superlight") || n.Contains("deathadder") || n.Contains("basilisk") || n.Contains("viper"))
                 return DeviceKind.Mouse;
-            if (n.Contains("headset") || n.Contains("headphone") || n.Contains("kopfhörer") || n.Contains("jabra") || n.Contains("evolve") || n.Contains("airpod") || n.Contains("buds") || n.Contains("earbud") || n.Contains("bose") || n.Contains("wh-1000") || n.Contains("wf-1000") || n.Contains("sony") || n.Contains("sennheiser") || n.Contains("hands-free") || n.Contains("audio") || n.Contains("apfel"))
+            if (n.Contains("headset") || n.Contains("headphone") || n.Contains("kopfhörer") || n.Contains("jabra") || n.Contains("evolve") || n.Contains("airpod") || n.Contains("buds") || n.Contains("earbud") || n.Contains("bose") || n.Contains("wh-1000") || n.Contains("wf-1000") || n.Contains("sony") || n.Contains("sennheiser") || n.Contains("hands-free") || n.Contains("audio"))
                 return DeviceKind.Headset;
             if (n.Contains("keyboard") || n.Contains("tastatur") || n.Contains("mx keys") || n.Contains("keychron") || n.Contains("k380") || n.Contains("k860"))
                 return DeviceKind.Keyboard;
@@ -283,7 +382,7 @@ namespace AkkuTray
 
         static string CleanBluetoothName(string name)
         {
-            if (string.IsNullOrWhiteSpace(name)) return "Bluetooth-Gerät";
+            if (string.IsNullOrWhiteSpace(name)) return Loc.T("bt_generic_name");
             string s = name.Trim();
             s = Regex.Replace(s, @"\s+Hands-Free(\s+AG|\s+HF)?$", "", RegexOptions.IgnoreCase);
             s = Regex.Replace(s, @"\s+AVRCP-Transport$", "", RegexOptions.IgnoreCase);
@@ -326,7 +425,7 @@ namespace AkkuTray
 
                         string rawName = GetStringProp(infoSet, ref dev, DEVPKEY_Device_FriendlyName)
                                       ?? GetStringProp(infoSet, ref dev, DEVPKEY_Device_DeviceDesc)
-                                      ?? "Bluetooth-Gerät";
+                                      ?? Loc.T("bt_generic_name");
                         string devClass = GetStringProp(infoSet, ref dev, DEVPKEY_Device_Class) ?? "";
 
                         string mac = null;
@@ -334,7 +433,6 @@ namespace AkkuTray
                         if (m.Success) mac = m.Groups[1].Value;
                         string key = mac != null ? ("bt:" + mac) : ("bt:" + CleanBluetoothName(rawName).ToLowerInvariant());
 
-                        // Prefer BTHLE / Bluetooth class over Hands-Free AG System nodes
                         int score = 1;
                         if (upper.StartsWith("BTHLE\\")) score += 3;
                         if (devClass.Equals("Bluetooth", StringComparison.OrdinalIgnoreCase)) score += 2;
@@ -355,7 +453,7 @@ namespace AkkuTray
                                 IsCharging = false,
                                 IsConnected = true,
                                 LastUpdated = DateTime.Now,
-                                StatusText = "Bluetooth"
+                                State = BatteryState.Bluetooth
                             };
                         }
                     }
@@ -571,7 +669,7 @@ namespace AkkuTray
             var ping = HidppQuery(hLong, fsLong, dev, 0x00, 0x1A, 0x00, 0x00, 0x55, 500);
             if (ping == null || ping[2] == 0x8F || ping[2] == 0xFF) return null;
 
-            string devName = "Logitech-Gerät";
+            string devName = Loc.T("logi_generic_name");
             DeviceKind kind = DeviceKind.Generic;
 
             // Feature 0x0005: DeviceName & DeviceType
@@ -626,7 +724,7 @@ namespace AkkuTray
                         IsCharging = charging,
                         IsConnected = true,
                         LastUpdated = DateTime.Now,
-                        StatusText = status == 3 ? "Voll geladen" : (charging ? "Lädt" : "Akku")
+                        State = status == 3 ? BatteryState.Full : (charging ? BatteryState.Charging : BatteryState.Discharging)
                     };
                 }
             }
@@ -651,7 +749,7 @@ namespace AkkuTray
                         IsCharging = charging,
                         IsConnected = true,
                         LastUpdated = DateTime.Now,
-                        StatusText = charging ? "Lädt" : "Akku"
+                        State = charging ? BatteryState.Charging : BatteryState.Discharging
                     };
                 }
             }
@@ -672,7 +770,6 @@ namespace AkkuTray
                         HidD_FlushQueue(hLong);
                         using (var fsLong = new FileStream(hLong, FileAccess.ReadWrite, 20, true))
                         {
-                            // Scan receiver slots 1..6 first (Bolt / Unifying / Lightspeed)
                             bool foundOnSlots = false;
                             for (byte dev = 1; dev <= 6; dev++)
                             {
@@ -683,7 +780,6 @@ namespace AkkuTray
                                     foundOnSlots = true;
                                 }
                             }
-                            // Fallback: direct USB/wireless HID++ device (slot 0xFF)
                             if (!foundOnSlots)
                             {
                                 var direct = QuerySlot(hLong, fsLong, ep.Pid, 0xFF);
@@ -799,7 +895,7 @@ namespace AkkuTray
                 _cbScan = () => RaiseChanged();
                 _cbAtt = (Jabra_DeviceInfo info) =>
                 {
-                    string name = info.deviceName != IntPtr.Zero ? Marshal.PtrToStringAnsi(info.deviceName) : "Jabra-Gerät";
+                    string name = info.deviceName != IntPtr.Zero ? Marshal.PtrToStringAnsi(info.deviceName) : Loc.T("jabra_generic_name");
                     lock (_lock) { _devices[info.deviceID] = new JabraEntry { Pid = info.productID, Name = name }; }
                     RaiseChanged();
                 };
@@ -844,7 +940,7 @@ namespace AkkuTray
                     int rc = Jabra_GetBatteryStatus(kv.Key, out level, out charging, out low);
                     if (rc == 0 && level >= 0 && level <= 100)
                     {
-                        string name = string.IsNullOrWhiteSpace(kv.Value.Name) ? "Jabra-Gerät" : kv.Value.Name;
+                        string name = string.IsNullOrWhiteSpace(kv.Value.Name) ? Loc.T("jabra_generic_name") : kv.Value.Name;
                         list.Add(new BatteryDevice
                         {
                             Id = string.Format("jabra:{0:X4}", kv.Value.Pid),
@@ -855,7 +951,7 @@ namespace AkkuTray
                             IsCharging = charging,
                             IsConnected = true,
                             LastUpdated = DateTime.Now,
-                            StatusText = charging ? (level >= 100 ? "Voll geladen" : "Lädt") : (low ? "Akku schwach" : "Akku")
+                            State = charging ? (level >= 100 ? BatteryState.Full : BatteryState.Charging) : (low ? BatteryState.Low : BatteryState.Discharging)
                         });
                     }
                 }
@@ -875,7 +971,7 @@ namespace AkkuTray
     }
 
     // =========================================================================
-    // Dynamic Tray Icon Renderer (supports Mouse, Headset, Keyboard, Gamepad, Generic)
+    // Dynamic Tray Icon Renderer
     // =========================================================================
     static class IconRenderer
     {
@@ -945,7 +1041,6 @@ namespace AkkuTray
                             g.FillEllipse(brush, 18.5f, 4.8f, 2f, 2f);
                             break;
                         default:
-                            // Small battery glyph
                             g.DrawRectangle(pen, 10.5f, 3.2f, 10f, 5.2f);
                             g.FillRectangle(brush, 21f, 4.6f, 1.6f, 2.5f);
                             break;
@@ -1018,32 +1113,39 @@ namespace AkkuTray
     }
 
     // =========================================================================
-    // Settings Dialog (Device selection + general options)
+    // Settings Dialog (Device selection + language + general options)
     // =========================================================================
     class SettingsForm : Form
     {
         readonly TrayAppContext _app;
+        readonly Label _lblHeader;
         readonly ListView _deviceList;
+        readonly Button _btnRefresh;
+        readonly Button _btnForgetOffline;
         readonly CheckBox _chkAutostart;
         readonly CheckBox _chkLowWarn;
         readonly NumericUpDown _numThreshold;
+        readonly Label _lblInt;
         readonly NumericUpDown _numInterval;
+        readonly Label _lblSec;
+        readonly Label _lblLang;
+        readonly ComboBox _cmbLang;
+        readonly Button _btnClose;
         bool _populating;
+        bool _scanning;
 
         public SettingsForm(TrayAppContext app)
         {
             _app = app;
-            Text = "AkkuTray — Einstellungen";
-            Size = new Size(540, 440);
-            MinimumSize = new Size(480, 380);
+            Size = new Size(560, 480);
+            MinimumSize = new Size(500, 420);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = false;
             Font = new Font("Segoe UI", 9.5f);
 
-            var lblHeader = new Label
+            _lblHeader = new Label
             {
-                Text = "Erkannte Akkugeräte (Haken = in der Taskleiste anzeigen):",
                 AutoSize = true,
                 Location = new Point(14, 12),
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
@@ -1052,51 +1154,51 @@ namespace AkkuTray
             _deviceList = new ListView
             {
                 Location = new Point(14, 38),
-                Size = new Size(496, 200),
+                Size = new Size(516, 200),
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
                 View = View.Details,
                 CheckBoxes = true,
                 FullRowSelect = true,
                 GridLines = true
             };
-            _deviceList.Columns.Add("Gerät", 210);
-            _deviceList.Columns.Add("Quelle", 120);
-            _deviceList.Columns.Add("Status", 145);
+            _deviceList.Columns.Add("", 215);
+            _deviceList.Columns.Add("", 125);
+            _deviceList.Columns.Add("", 155);
             _deviceList.ItemChecked += OnDeviceChecked;
 
-            var btnRefresh = new Button
+            _btnRefresh = new Button
             {
-                Text = "Jetzt neu suchen",
                 Location = new Point(14, 246),
-                Size = new Size(135, 28),
+                Size = new Size(140, 28),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left
             };
-            btnRefresh.Click += (s, e) =>
+            _btnRefresh.Click += (s, e) =>
             {
-                btnRefresh.Enabled = false;
-                btnRefresh.Text = "Suche läuft...";
+                _scanning = true;
+                _btnRefresh.Enabled = false;
+                _btnRefresh.Text = Loc.T("btn_scanning");
                 _app.TriggerPoll(() =>
                 {
                     if (!IsDisposed)
                     {
                         BeginInvoke((Action)(() =>
                         {
+                            _scanning = false;
                             RefreshDeviceList();
-                            btnRefresh.Text = "Jetzt neu suchen";
-                            btnRefresh.Enabled = true;
+                            _btnRefresh.Text = Loc.T("btn_scan");
+                            _btnRefresh.Enabled = true;
                         }));
                     }
                 });
             };
 
-            var btnForgetOffline = new Button
+            _btnForgetOffline = new Button
             {
-                Text = "Offline-Geräte entfernen",
-                Location = new Point(158, 246),
-                Size = new Size(175, 28),
+                Location = new Point(162, 246),
+                Size = new Size(185, 28),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left
             };
-            btnForgetOffline.Click += (s, e) =>
+            _btnForgetOffline.Click += (s, e) =>
             {
                 _app.ForgetOfflineDevices();
                 RefreshDeviceList();
@@ -1104,7 +1206,6 @@ namespace AkkuTray
 
             _chkAutostart = new CheckBox
             {
-                Text = "Mit Windows starten (kopiert EXE nach AppData\\Local\\AkkuTray)",
                 AutoSize = true,
                 Location = new Point(14, 288),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
@@ -1114,7 +1215,6 @@ namespace AkkuTray
 
             _chkLowWarn = new CheckBox
             {
-                Text = "Warnung bei niedrigem Akku unter:",
                 AutoSize = true,
                 Location = new Point(14, 318),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
@@ -1122,7 +1222,7 @@ namespace AkkuTray
             };
             _numThreshold = new NumericUpDown
             {
-                Location = new Point(255, 316),
+                Location = new Point(265, 316),
                 Size = new Size(55, 24),
                 Minimum = 5,
                 Maximum = 50,
@@ -1133,43 +1233,55 @@ namespace AkkuTray
             {
                 Text = "%",
                 AutoSize = true,
-                Location = new Point(314, 319),
+                Location = new Point(324, 319),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left
             };
 
-            var lblInt = new Label
+            _lblInt = new Label
             {
-                Text = "Aktualisieren alle:",
                 AutoSize = true,
                 Location = new Point(14, 349),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left
             };
             _numInterval = new NumericUpDown
             {
-                Location = new Point(255, 346),
+                Location = new Point(265, 346),
                 Size = new Size(55, 24),
                 Minimum = 10,
                 Maximum = 600,
                 Value = _app.Config.PollIntervalSeconds,
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left
             };
-            var lblSec = new Label
+            _lblSec = new Label
             {
-                Text = "Sekunden",
                 AutoSize = true,
-                Location = new Point(314, 349),
+                Location = new Point(324, 349),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left
             };
 
-            var btnClose = new Button
+            _lblLang = new Label
             {
-                Text = "Schließen",
-                Location = new Point(410, 355),
+                AutoSize = true,
+                Location = new Point(14, 381),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left
+            };
+            _cmbLang = new ComboBox
+            {
+                Location = new Point(185, 378),
+                Size = new Size(195, 24),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left
+            };
+            _cmbLang.SelectedIndexChanged += OnLanguageChanged;
+
+            _btnClose = new Button
+            {
+                Location = new Point(430, 395),
                 Size = new Size(100, 30),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Right,
                 DialogResult = DialogResult.OK
             };
-            btnClose.Click += (s, e) => Close();
+            _btnClose.Click += (s, e) => Close();
 
             _chkLowWarn.CheckedChanged += (s, e) => SaveGeneralOptions();
             _numThreshold.ValueChanged += (s, e) => SaveGeneralOptions();
@@ -1177,16 +1289,63 @@ namespace AkkuTray
 
             Controls.AddRange(new Control[]
             {
-                lblHeader, _deviceList, btnRefresh, btnForgetOffline,
+                _lblHeader, _deviceList, _btnRefresh, _btnForgetOffline,
                 _chkAutostart, _chkLowWarn, _numThreshold, lblPct,
-                lblInt, _numInterval, lblSec, btnClose
+                _lblInt, _numInterval, _lblSec,
+                _lblLang, _cmbLang, _btnClose
             });
 
+            ApplyLocalization();
+            RefreshDeviceList();
+        }
+
+        void ApplyLocalization()
+        {
+            _populating = true;
+            try
+            {
+                Text = Loc.T("settings_title");
+                _lblHeader.Text = Loc.T("settings_header");
+                _deviceList.Columns[0].Text = Loc.T("col_device");
+                _deviceList.Columns[1].Text = Loc.T("col_source");
+                _deviceList.Columns[2].Text = Loc.T("col_status");
+                _btnRefresh.Text = _scanning ? Loc.T("btn_scanning") : Loc.T("btn_scan");
+                _btnForgetOffline.Text = Loc.T("btn_forget_offline");
+                _chkAutostart.Text = Loc.T("chk_autostart");
+                _chkLowWarn.Text = Loc.T("chk_low_warn");
+                _lblInt.Text = Loc.T("lbl_interval");
+                _lblSec.Text = Loc.T("lbl_seconds");
+                _lblLang.Text = Loc.T("lbl_language");
+                _btnClose.Text = Loc.T("btn_close");
+
+                _cmbLang.Items.Clear();
+                _cmbLang.Items.Add(Loc.T("lang_auto"));
+                _cmbLang.Items.Add("Deutsch");
+                _cmbLang.Items.Add("English");
+
+                string cur = _app.Config.Language;
+                _cmbLang.SelectedIndex = cur == "de" ? 1 : (cur == "en" ? 2 : 0);
+            }
+            finally
+            {
+                _populating = false;
+            }
+        }
+
+        void OnLanguageChanged(object sender, EventArgs e)
+        {
+            if (_populating) return;
+            string lang = _cmbLang.SelectedIndex == 1 ? "de" : (_cmbLang.SelectedIndex == 2 ? "en" : "auto");
+            if (lang == _app.Config.Language) return;
+
+            _app.SetLanguage(lang);
+            ApplyLocalization();
             RefreshDeviceList();
         }
 
         void SaveGeneralOptions()
         {
+            if (_populating) return;
             _app.Config.LowBatteryWarning = _chkLowWarn.Checked;
             _app.Config.LowBatteryThreshold = (int)_numThreshold.Value;
             _app.Config.PollIntervalSeconds = (int)_numInterval.Value;
@@ -1204,11 +1363,11 @@ namespace AkkuTray
                 {
                     string status;
                     if (dev.IsConnected && dev.Percent >= 0)
-                        status = string.Format("{0}% ({1})", dev.Percent, dev.StatusText);
+                        status = string.Format("{0}% ({1})", dev.Percent, Loc.FormatState(dev.State));
                     else if (dev.Percent >= 0)
-                        status = string.Format("{0}% (Offline, {1:HH:mm})", dev.Percent, dev.LastUpdated);
+                        status = string.Format("{0}% ({1}, {2:HH:mm})", dev.Percent, Loc.T("status_offline"), dev.LastUpdated);
                     else
-                        status = "Offline / Standby";
+                        status = Loc.T("status_offline_standby");
 
                     var item = new ListViewItem(dev.Name ?? dev.Id);
                     item.SubItems.Add(dev.Source ?? "");
@@ -1261,8 +1420,8 @@ namespace AkkuTray
             _uiCtx = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             EnsureInstalledInAppData();
             Config = AppConfig.Load();
+            Loc.LanguageSetting = Config.Language;
 
-            // Pre-populate known devices from config so they appear in Settings even while offline
             foreach (var kv in Config.KnownDeviceNames)
             {
                 _lastKnown[kv.Key] = new BatteryDevice
@@ -1299,6 +1458,14 @@ namespace AkkuTray
             TriggerPoll();
         }
 
+        public void SetLanguage(string lang)
+        {
+            Config.Language = lang;
+            Loc.LanguageSetting = lang;
+            Config.Save();
+            SyncTrayIcons();
+        }
+
         public void ApplyTimerInterval()
         {
             _pollTimer.Interval = Math.Max(10, Config.PollIntervalSeconds) * 1000;
@@ -1324,8 +1491,6 @@ namespace AkkuTray
                     found.AddRange(jabraDevs);
                     found.AddRange(logiDevs);
 
-                    // Cross-provider deduplication: if a device is already reported by Jabra USB or Logitech HID++,
-                    // skip duplicate Bluetooth PnP entries with the same normalized name.
                     var existingNames = new HashSet<string>(
                         found.Select(d => NormalizeName(d.Name)),
                         StringComparer.OrdinalIgnoreCase);
@@ -1378,7 +1543,6 @@ namespace AkkuTray
                 }
             }
 
-            // Mark non-live devices in _lastKnown as disconnected
             foreach (var kv in _lastKnown)
             {
                 if (!_liveDevices.ContainsKey(kv.Key))
@@ -1395,8 +1559,6 @@ namespace AkkuTray
 
         void SyncTrayIcons()
         {
-            // Determine which device IDs should have tray icons:
-            // Any device that is NOT hidden AND (is currently live OR has a known battery reading from this session)
             var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var kv in _lastKnown)
             {
@@ -1405,7 +1567,6 @@ namespace AkkuTray
                     activeIds.Add(kv.Key);
             }
 
-            // Remove icons for hidden or forgotten devices
             var toRemove = _trayIcons.Keys.Where(id => !activeIds.Contains(id)).ToList();
             foreach (var id in toRemove)
             {
@@ -1415,7 +1576,6 @@ namespace AkkuTray
                 _trayIcons.Remove(id);
             }
 
-            // Create / update icons for active visible devices
             foreach (var id in activeIds.OrderBy(x => x))
             {
                 NotifyIcon ni;
@@ -1443,11 +1603,11 @@ namespace AkkuTray
                 string tooltip;
                 if (live != null)
                 {
-                    tooltip = string.Format("{0}: {1}% ({2})", live.Name, live.Percent, live.StatusText);
+                    tooltip = string.Format("{0}: {1}% ({2})", live.Name, live.Percent, Loc.FormatState(live.State));
                     if (Config.LowBatteryWarning && !live.IsCharging && live.Percent <= Config.LowBatteryThreshold && !_warnedDevices.Contains(id))
                     {
                         _warnedDevices.Add(id);
-                        ni.ShowBalloonTip(5000, "Akku niedrig: " + live.Name, tooltip, ToolTipIcon.Warning);
+                        ni.ShowBalloonTip(5000, Loc.T("warn_low_title") + live.Name, tooltip, ToolTipIcon.Warning);
                     }
                     else if (live.Percent > Config.LowBatteryThreshold + 5 || live.IsCharging)
                     {
@@ -1456,12 +1616,11 @@ namespace AkkuTray
                 }
                 else
                 {
-                    tooltip = string.Format("{0}: {1}% (Stand {2:HH:mm})", last.Name, last.Percent, last.LastUpdated);
+                    tooltip = string.Format("{0}: {1}% ({2} {3:HH:mm})", last.Name, last.Percent, Loc.T("status_last_seen"), last.LastUpdated);
                 }
                 ni.Text = TruncateTooltip(tooltip);
             }
 
-            // Show fallback icon ONLY when no device icons are currently visible
             EnsureFallbackIcon(_trayIcons.Count == 0);
         }
 
@@ -1475,13 +1634,14 @@ namespace AkkuTray
                     {
                         Visible = true,
                         ContextMenuStrip = _menu,
-                        Text = "AkkuTray — Rechtsklick für Einstellungen"
+                        Text = TruncateTooltip(Loc.T("fallback_tooltip"))
                     };
                     _fallbackIcon.DoubleClick += (s, e) => OpenSettings();
                     IconRenderer.ApplyFallbackIcon(_fallbackIcon);
                 }
                 else
                 {
+                    _fallbackIcon.Text = TruncateTooltip(Loc.T("fallback_tooltip"));
                     _fallbackIcon.Visible = true;
                 }
             }
@@ -1498,7 +1658,7 @@ namespace AkkuTray
             var devices = GetAllKnownDevicesSnapshot();
             if (devices.Count == 0)
             {
-                _menu.Items.Add(new ToolStripMenuItem("Keine Akkugeräte erkannt") { Enabled = false });
+                _menu.Items.Add(new ToolStripMenuItem(Loc.T("menu_no_devices")) { Enabled = false });
             }
             else
             {
@@ -1506,8 +1666,8 @@ namespace AkkuTray
                 {
                     bool visible = !Config.HiddenDeviceIds.Contains(d.Id);
                     string state = (d.IsConnected && d.Percent >= 0)
-                        ? string.Format("{0}% ({1})", d.Percent, d.StatusText)
-                        : (d.Percent >= 0 ? string.Format("{0}% (Offline)", d.Percent) : "Offline");
+                        ? string.Format("{0}% ({1})", d.Percent, Loc.FormatState(d.State))
+                        : (d.Percent >= 0 ? string.Format("{0}% ({1})", d.Percent, Loc.T("status_offline")) : Loc.T("status_offline"));
 
                     var item = new ToolStripMenuItem(string.Format("{0}: {1}", d.Name, state))
                     {
@@ -1520,10 +1680,10 @@ namespace AkkuTray
             }
 
             _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(new ToolStripMenuItem("Einstellungen...", null, (s, e) => OpenSettings()));
-            _menu.Items.Add(new ToolStripMenuItem("Jetzt aktualisieren", null, (s, e) => TriggerPoll()));
+            _menu.Items.Add(new ToolStripMenuItem(Loc.T("menu_settings"), null, (s, e) => OpenSettings()));
+            _menu.Items.Add(new ToolStripMenuItem(Loc.T("menu_refresh"), null, (s, e) => TriggerPoll()));
             _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(new ToolStripMenuItem("Beenden", null, (s, e) => ExitApp()));
+            _menu.Items.Add(new ToolStripMenuItem(Loc.T("menu_exit"), null, (s, e) => ExitApp()));
         }
 
         public List<BatteryDevice> GetAllKnownDevicesSnapshot()
@@ -1653,7 +1813,7 @@ namespace AkkuTray
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Autostart konnte nicht geändert werden: " + ex.Message, "AkkuTray", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(Loc.T("err_autostart") + ex.Message, "AkkuTray", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 

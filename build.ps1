@@ -4,7 +4,7 @@ $out = Join-Path $PSScriptRoot "AkkuTray.exe"
 
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:$out $src
 if ($LASTEXITCODE -eq 0) {
-    Write-Host "Build erfolgreich: $out" -ForegroundColor Green
+    Write-Host "Build succeeded: $out" -ForegroundColor Green
 } else {
-    Write-Error "Build fehlgeschlagen (Exit-Code $LASTEXITCODE)"
+    Write-Error "Build failed (exit code $LASTEXITCODE)"
 }
