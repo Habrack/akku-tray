@@ -52,7 +52,7 @@ namespace AkkuTray
     // =========================================================================
     static class Loc
     {
-        static string _langSetting = "auto"; // "auto", "de", "en"
+        static volatile string _langSetting = "auto"; // "auto", "de", "en"
 
         public static string LanguageSetting
         {
@@ -69,8 +69,9 @@ namespace AkkuTray
         {
             get
             {
-                if (_langSetting == "de") return true;
-                if (_langSetting == "en") return false;
+                string cur = _langSetting;
+                if (cur == "de") return true;
+                if (cur == "en") return false;
                 return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("de", StringComparison.OrdinalIgnoreCase);
             }
         }
@@ -160,6 +161,14 @@ namespace AkkuTray
             return Path.Combine(GetAppDataDir(), "config.ini");
         }
 
+        static string SanitizeField(string s, bool stripPipe)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            string r = s.Replace("\r", "").Replace("\n", "");
+            if (stripPipe) r = r.Replace("|", "_");
+            return r;
+        }
+
         public static AppConfig Load()
         {
             var cfg = new AppConfig();
@@ -236,17 +245,25 @@ namespace AkkuTray
                 };
 
                 foreach (string id in HiddenDeviceIds.OrderBy(x => x))
-                    lines.Add("Hidden=" + id);
+                    lines.Add("Hidden=" + SanitizeField(id, false));
 
                 foreach (var kv in KnownDeviceNames.OrderBy(x => x.Key))
                 {
-                    string src = KnownDeviceSources.ContainsKey(kv.Key) ? KnownDeviceSources[kv.Key] : "";
+                    string safeId = SanitizeField(kv.Key, true);
+                    string safeSrc = SanitizeField(KnownDeviceSources.ContainsKey(kv.Key) ? KnownDeviceSources[kv.Key] : "", true);
                     DeviceKind dk = KnownDeviceKinds.ContainsKey(kv.Key) ? KnownDeviceKinds[kv.Key] : DeviceKind.Generic;
-                    string safeName = (kv.Value ?? "").Replace("\r", "").Replace("\n", "");
-                    lines.Add(string.Format("Known={0}|{1}|{2}|{3}", kv.Key, dk, src, safeName));
+                    string safeName = SanitizeField(kv.Value, false);
+                    lines.Add(string.Format("Known={0}|{1}|{2}|{3}", safeId, dk, safeSrc, safeName));
                 }
 
-                File.WriteAllLines(GetConfigPath(), lines, Encoding.UTF8);
+                // Atomic write via temporary file
+                string targetPath = GetConfigPath();
+                string tmpPath = targetPath + ".tmp";
+                File.WriteAllLines(tmpPath, lines, Encoding.UTF8);
+                if (File.Exists(targetPath))
+                    File.Replace(tmpPath, targetPath, null);
+                else
+                    File.Move(tmpPath, targetPath);
             }
             catch { }
         }
@@ -603,11 +620,28 @@ namespace AkkuTray
             return result;
         }
 
+        static bool WriteWithTimeout(SafeFileHandle handle, FileStream fs, byte[] data, int timeoutMs)
+        {
+            try
+            {
+                var ar = fs.BeginWrite(data, 0, data.Length, null, null);
+                if (ar.CompletedSynchronously || ar.AsyncWaitHandle.WaitOne(timeoutMs))
+                {
+                    fs.EndWrite(ar);
+                    return true;
+                }
+                CancelIoEx(handle, IntPtr.Zero);
+                try { fs.EndWrite(ar); } catch { }
+            }
+            catch { }
+            return false;
+        }
+
         static byte[] ReadWithTimeout(SafeFileHandle handle, FileStream fs, int len, int timeoutMs)
         {
             byte[] buf = new byte[len];
             var ar = fs.BeginRead(buf, 0, len, null, null);
-            if (ar.AsyncWaitHandle.WaitOne(timeoutMs))
+            if (ar.CompletedSynchronously || ar.AsyncWaitHandle.WaitOne(timeoutMs))
             {
                 try
                 {
@@ -632,7 +666,8 @@ namespace AkkuTray
             req[4] = p0;
             req[5] = p1;
             req[6] = p2;
-            fsLong.Write(req, 0, 20);
+            if (!WriteWithTimeout(hLong, fsLong, req, timeoutMs))
+                return null;
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < timeoutMs)
@@ -642,8 +677,11 @@ namespace AkkuTray
                 if (r == null) break;
                 if (r[1] == devIdx)
                 {
-                    if (r[2] == 0xFF || r[2] == 0x8F) return r;
-                    if (r[2] == featIdx && (r[3] & 0xF0) == (funcAndSwId & 0xF0))
+                    // Error frames (0xFF = HID++ 2.0 error, 0x8F = HID++ 1.0 error)
+                    if (r[2] == 0xFF && r[3] == featIdx && r[4] == funcAndSwId) return r;
+                    if (r[2] == 0x8F && r[3] == featIdx && r[4] == funcAndSwId) return r;
+                    // Match both function ID (high nibble) and software ID (low nibble) to prevent cross-talk with Logi Options+/G HUB
+                    if (r[2] == featIdx && r[3] == funcAndSwId)
                         return r;
                 }
             }
@@ -795,12 +833,18 @@ namespace AkkuTray
     }
 
     // =========================================================================
-    // Provider 3: Jabra USB / Link Dongle (optional, via libjabra.dll if present)
+    // Provider 3: Jabra USB / Link Dongle (optional, loads only from Program Files)
     // =========================================================================
     class JabraUsbProvider : IDisposable
     {
-        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
-        static extern bool SetDllDirectory(string lpPathName);
+        const uint LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100;
+        const uint LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr LoadLibraryEx(string lpFileName, IntPtr hReservedNull, uint dwFlags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool FreeLibrary(IntPtr hModule);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         delegate void FirstScanDoneCb();
@@ -857,67 +901,88 @@ namespace AkkuTray
         class JabraEntry { public ushort Pid; public string Name; }
 
         readonly object _lock = new object();
+        readonly object _lifecycleLock = new object();
         readonly Dictionary<ushort, JabraEntry> _devices = new Dictionary<ushort, JabraEntry>();
         FirstScanDoneCb _cbScan;
         DeviceAttachedCb _cbAtt;
         DeviceRemovedCb _cbRem;
         RawHidCb _cbRaw;
         TranslatedHidCb _cbTr;
-        bool _initialized;
+        IntPtr _dllHandle = IntPtr.Zero;
+        volatile bool _initialized;
+        volatile bool _disposed;
 
         public event Action DevicesChanged;
 
+        static string PtrToStringUtf8(IntPtr ptr)
+        {
+            if (ptr == IntPtr.Zero) return null;
+            int len = 0;
+            while (Marshal.ReadByte(ptr, len) != 0 && len < 512) len++;
+            if (len == 0) return "";
+            byte[] buf = new byte[len];
+            Marshal.Copy(ptr, buf, 0, len);
+            return Encoding.UTF8.GetString(buf);
+        }
+
         public bool Initialize()
         {
-            try
+            lock (_lifecycleLock)
             {
-                string[] candidateDirs = new[]
+                if (_disposed || _initialized) return _initialized;
+                try
                 {
-                    AppDomain.CurrentDomain.BaseDirectory,
-                    @"C:\Program Files\Jabra\Direct6\resources\app.asar.unpacked\node_modules\@gnaudio\jabra-node-sdk\Release",
-                    @"C:\Program Files (x86)\Jabra\Direct6\resources\app.asar.unpacked\node_modules\@gnaudio\jabra-node-sdk\Release"
-                };
+                    // Security: load libjabra.dll ONLY from trusted Program Files Jabra Direct directories
+                    // (never from the current/Downloads directory to prevent DLL hijacking).
+                    string pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                    string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+                    string relPath = @"Jabra\Direct6\resources\app.asar.unpacked\node_modules\@gnaudio\jabra-node-sdk\Release\libjabra.dll";
 
-                string foundDir = null;
-                foreach (var dir in candidateDirs)
-                {
-                    if (File.Exists(Path.Combine(dir, "libjabra.dll")))
+                    string[] candidateFiles = new[]
                     {
-                        foundDir = dir;
-                        break;
-                    }
+                        Path.Combine(pf64, relPath),
+                        Path.Combine(pf86, relPath)
+                    };
+
+                    string dllPath = candidateFiles.FirstOrDefault(File.Exists);
+                    if (dllPath == null) return false;
+
+                    _dllHandle = LoadLibraryEx(dllPath, IntPtr.Zero, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+                    if (_dllHandle == IntPtr.Zero) return false;
+
+                    Jabra_SetAppID("AkkuTrayApp");
+
+                    _cbScan = () => RaiseChanged();
+                    _cbAtt = (Jabra_DeviceInfo info) =>
+                    {
+                        if (_disposed) return;
+                        string name = PtrToStringUtf8(info.deviceName);
+                        if (string.IsNullOrWhiteSpace(name)) name = Loc.T("jabra_generic_name");
+                        lock (_lock) { _devices[info.deviceID] = new JabraEntry { Pid = info.productID, Name = name }; }
+                        RaiseChanged();
+                    };
+                    _cbRem = (ushort id) =>
+                    {
+                        if (_disposed) return;
+                        lock (_lock) { _devices.Remove(id); }
+                        RaiseChanged();
+                    };
+                    _cbRaw = (ushort id, ushort up, ushort u, bool b) => { };
+                    _cbTr = (ushort id, int tr, bool b) => { };
+
+                    _initialized = Jabra_InitializeV2(_cbScan, _cbAtt, _cbRem, _cbRaw, _cbTr, false, IntPtr.Zero);
+                    return _initialized;
                 }
-                if (foundDir == null) return false;
-
-                SetDllDirectory(foundDir);
-                Jabra_SetAppID("AkkuTrayApp");
-
-                _cbScan = () => RaiseChanged();
-                _cbAtt = (Jabra_DeviceInfo info) =>
+                catch
                 {
-                    string name = info.deviceName != IntPtr.Zero ? Marshal.PtrToStringAnsi(info.deviceName) : Loc.T("jabra_generic_name");
-                    lock (_lock) { _devices[info.deviceID] = new JabraEntry { Pid = info.productID, Name = name }; }
-                    RaiseChanged();
-                };
-                _cbRem = (ushort id) =>
-                {
-                    lock (_lock) { _devices.Remove(id); }
-                    RaiseChanged();
-                };
-                _cbRaw = (ushort id, ushort up, ushort u, bool b) => { };
-                _cbTr = (ushort id, int tr, bool b) => { };
-
-                _initialized = Jabra_InitializeV2(_cbScan, _cbAtt, _cbRem, _cbRaw, _cbTr, false, IntPtr.Zero);
-                return _initialized;
-            }
-            catch
-            {
-                return false;
+                    return false;
+                }
             }
         }
 
         void RaiseChanged()
         {
+            if (_disposed) return;
             var h = DevicesChanged;
             if (h != null) h();
         }
@@ -925,13 +990,14 @@ namespace AkkuTray
         public List<BatteryDevice> ReadAll()
         {
             var list = new List<BatteryDevice>();
-            if (!_initialized) return list;
+            if (!_initialized || _disposed) return list;
 
             KeyValuePair<ushort, JabraEntry>[] snapshot;
             lock (_lock) { snapshot = _devices.ToArray(); }
 
             foreach (var kv in snapshot)
             {
+                if (_disposed) break;
                 try
                 {
                     int level;
@@ -962,10 +1028,20 @@ namespace AkkuTray
 
         public void Dispose()
         {
-            if (_initialized)
+            lock (_lifecycleLock)
             {
-                _initialized = false;
-                try { Jabra_Uninitialize(); } catch { }
+                if (_disposed) return;
+                _disposed = true;
+                if (_initialized)
+                {
+                    _initialized = false;
+                    try { Jabra_Uninitialize(); } catch { }
+                }
+                if (_dllHandle != IntPtr.Zero)
+                {
+                    try { FreeLibrary(_dllHandle); } catch { }
+                    _dllHandle = IntPtr.Zero;
+                }
             }
         }
     }
@@ -980,19 +1056,19 @@ namespace AkkuTray
 
         public static void ApplyFallbackIcon(NotifyIcon trayIcon)
         {
-            ApplyIcon(trayIcon, DeviceKind.Generic, -1, false, true);
+            ApplyIcon(trayIcon, DeviceKind.Generic, -1, false, true, 20);
         }
 
-        public static void ApplyIcon(NotifyIcon trayIcon, DeviceKind kind, int pct, bool charging, bool stale)
+        public static void ApplyIcon(NotifyIcon trayIcon, DeviceKind kind, int pct, bool charging, bool stale, int lowThreshold)
         {
             Color accent;
             if (pct < 0)
                 accent = Color.FromArgb(148, 163, 184); // Slate gray
             else if (charging)
                 accent = Color.FromArgb(56, 189, 248);  // Sky blue
-            else if (pct <= 20)
+            else if (pct <= lowThreshold)
                 accent = Color.FromArgb(239, 68, 68);   // Red
-            else if (pct <= 45)
+            else if (pct <= Math.Max(45, lowThreshold + 15))
                 accent = Color.FromArgb(245, 158, 11);  // Amber
             else
                 accent = Color.FromArgb(34, 197, 94);   // Green
@@ -1052,8 +1128,8 @@ namespace AkkuTray
                 float fontSize = text.Length >= 3 ? 9.5f : 12.0f;
                 using (var font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Point))
                 using (var textBrush = new SolidBrush(stale && pct >= 0 ? Color.FromArgb(180, 203, 213, 225) : Color.White))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
                     g.DrawString(text, font, textBrush, new RectangleF(0, 8.5f, 32, 16), sf);
                 }
 
@@ -1089,7 +1165,10 @@ namespace AkkuTray
                 try
                 {
                     Icon oldIcon = trayIcon.Icon;
-                    trayIcon.Icon = (Icon)Icon.FromHandle(hIcon).Clone();
+                    using (var tmpIcon = Icon.FromHandle(hIcon))
+                    {
+                        trayIcon.Icon = (Icon)tmpIcon.Clone();
+                    }
                     if (oldIcon != null) oldIcon.Dispose();
                 }
                 finally
@@ -1179,16 +1258,20 @@ namespace AkkuTray
                 _btnRefresh.Text = Loc.T("btn_scanning");
                 _app.TriggerPoll(() =>
                 {
-                    if (!IsDisposed)
+                    if (IsDisposed || !IsHandleCreated) return;
+                    try
                     {
                         BeginInvoke((Action)(() =>
                         {
+                            if (IsDisposed) return;
                             _scanning = false;
                             RefreshDeviceList();
                             _btnRefresh.Text = Loc.T("btn_scan");
                             _btnRefresh.Enabled = true;
                         }));
                     }
+                    catch (ObjectDisposedException) { }
+                    catch (InvalidOperationException) { }
                 });
             };
 
@@ -1211,7 +1294,11 @@ namespace AkkuTray
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
                 Checked = _app.IsAutostartEnabled()
             };
-            _chkAutostart.CheckedChanged += (s, e) => _app.SetAutostart(_chkAutostart.Checked);
+            _chkAutostart.CheckedChanged += (s, e) =>
+            {
+                if (_populating) return;
+                _app.SetAutostart(_chkAutostart.Checked);
+            };
 
             _chkLowWarn = new CheckBox
             {
@@ -1351,6 +1438,7 @@ namespace AkkuTray
             _app.Config.PollIntervalSeconds = (int)_numInterval.Value;
             _app.Config.Save();
             _app.ApplyTimerInterval();
+            _app.RefreshIcons();
         }
 
         public void RefreshDeviceList()
@@ -1401,10 +1489,12 @@ namespace AkkuTray
         const string AutostartValueName = "AkkuTray";
 
         public readonly AppConfig Config;
+        readonly Control _invoker;
         readonly ContextMenuStrip _menu;
         readonly System.Windows.Forms.Timer _pollTimer;
         readonly JabraUsbProvider _jabra;
-        readonly SynchronizationContext _uiCtx;
+        readonly object _pollCallbackLock = new object();
+        readonly List<Action> _pendingCallbacks = new List<Action>();
 
         readonly Dictionary<string, BatteryDevice> _liveDevices = new Dictionary<string, BatteryDevice>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, BatteryDevice> _lastKnown = new Dictionary<string, BatteryDevice>(StringComparer.OrdinalIgnoreCase);
@@ -1414,11 +1504,17 @@ namespace AkkuTray
         NotifyIcon _fallbackIcon;
         SettingsForm _settingsForm;
         int _pollingFlag;
+        volatile bool _exiting;
 
         public TrayAppContext()
         {
-            _uiCtx = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
-            EnsureInstalledInAppData();
+            // Dedicated hidden WinForms control guarantees a valid HWND for cross-thread BeginInvoke
+            _invoker = new Control();
+            var _ = _invoker.Handle;
+
+            // Only update the AppData copy if the user has already opted into Autostart
+            SyncInstalledCopyIfAutostartActive();
+
             Config = AppConfig.Load();
             Loc.LanguageSetting = Config.Language;
 
@@ -1440,14 +1536,17 @@ namespace AkkuTray
 
             EnsureFallbackIcon(true);
 
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
             _jabra = new JabraUsbProvider();
             _jabra.DevicesChanged += () => TriggerPoll();
-            ThreadPool.QueueUserWorkItem(_ =>
+            ThreadPool.QueueUserWorkItem(__ =>
             {
-                if (_jabra.Initialize())
+                if (_exiting) return;
+                if (_jabra.Initialize() && !_exiting)
                 {
                     Thread.Sleep(1200);
-                    TriggerPoll();
+                    if (!_exiting) TriggerPoll();
                 }
             });
 
@@ -1456,6 +1555,29 @@ namespace AkkuTray
             _pollTimer.Start();
 
             TriggerPoll();
+        }
+
+        void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume && !_exiting)
+            {
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    Thread.Sleep(2500);
+                    if (!_exiting) TriggerPoll();
+                });
+            }
+        }
+
+        void PostToUi(Action action)
+        {
+            if (_exiting || _invoker.IsDisposed || !_invoker.IsHandleCreated) return;
+            try
+            {
+                _invoker.BeginInvoke(action);
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
         }
 
         public void SetLanguage(string lang)
@@ -1471,18 +1593,28 @@ namespace AkkuTray
             _pollTimer.Interval = Math.Max(10, Config.PollIntervalSeconds) * 1000;
         }
 
+        public void RefreshIcons()
+        {
+            SyncTrayIcons();
+        }
+
         public void TriggerPoll(Action onComplete = null)
         {
-            if (Interlocked.CompareExchange(ref _pollingFlag, 1, 0) != 0)
+            if (_exiting) return;
+
+            if (onComplete != null)
             {
-                if (onComplete != null) onComplete();
-                return;
+                lock (_pollCallbackLock) { _pendingCallbacks.Add(onComplete); }
             }
+
+            if (Interlocked.CompareExchange(ref _pollingFlag, 1, 0) != 0)
+                return;
 
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try
                 {
+                    if (_exiting) return;
                     var found = new List<BatteryDevice>();
                     var jabraDevs = _jabra.ReadAll();
                     var logiDevs = LogitechHidppProvider.ReadAll();
@@ -1501,21 +1633,36 @@ namespace AkkuTray
                             found.Add(bt);
                     }
 
-                    _uiCtx.Post(__ =>
+                    PostToUi(() =>
                     {
-                        UpdateDevices(found);
-                        if (onComplete != null) onComplete();
-                    }, null);
+                        if (!_exiting) UpdateDevices(found);
+                        FlushPendingCallbacks();
+                    });
                 }
                 catch
                 {
-                    if (onComplete != null) _uiCtx.Post(__ => onComplete(), null);
+                    PostToUi(FlushPendingCallbacks);
                 }
                 finally
                 {
                     Interlocked.Exchange(ref _pollingFlag, 0);
                 }
             });
+        }
+
+        void FlushPendingCallbacks()
+        {
+            Action[] callbacks;
+            lock (_pollCallbackLock)
+            {
+                if (_pendingCallbacks.Count == 0) return;
+                callbacks = _pendingCallbacks.ToArray();
+                _pendingCallbacks.Clear();
+            }
+            foreach (var cb in callbacks)
+            {
+                try { cb(); } catch { }
+            }
         }
 
         static string NormalizeName(string name)
@@ -1557,6 +1704,16 @@ namespace AkkuTray
                 _settingsForm.RefreshDeviceList();
         }
 
+        static void DisposeNotifyIcon(NotifyIcon ni)
+        {
+            if (ni == null) return;
+            ni.Visible = false;
+            Icon oldIcon = ni.Icon;
+            ni.Icon = null;
+            if (oldIcon != null) oldIcon.Dispose();
+            ni.Dispose();
+        }
+
         void SyncTrayIcons()
         {
             var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1570,9 +1727,7 @@ namespace AkkuTray
             var toRemove = _trayIcons.Keys.Where(id => !activeIds.Contains(id)).ToList();
             foreach (var id in toRemove)
             {
-                var ni = _trayIcons[id];
-                ni.Visible = false;
-                ni.Dispose();
+                DisposeNotifyIcon(_trayIcons[id]);
                 _trayIcons.Remove(id);
             }
 
@@ -1598,7 +1753,7 @@ namespace AkkuTray
                 bool charging = live != null && live.IsCharging;
                 bool stale = (live == null);
 
-                IconRenderer.ApplyIcon(ni, last.Kind, pct, charging, stale);
+                IconRenderer.ApplyIcon(ni, last.Kind, pct, charging, stale, Config.LowBatteryThreshold);
 
                 string tooltip;
                 if (live != null)
@@ -1653,7 +1808,10 @@ namespace AkkuTray
 
         void RebuildContextMenu()
         {
+            var oldItems = new ToolStripItem[_menu.Items.Count];
+            _menu.Items.CopyTo(oldItems, 0);
             _menu.Items.Clear();
+            foreach (var old in oldItems) old.Dispose();
 
             var devices = GetAllKnownDevicesSnapshot();
             if (devices.Count == 0)
@@ -1739,33 +1897,26 @@ namespace AkkuTray
             return s.Length <= 63 ? s : s.Substring(0, 60) + "...";
         }
 
-        static void EnsureInstalledInAppData()
+        static void SyncInstalledCopyIfAutostartActive()
         {
             try
             {
-                string targetExe = AppConfig.GetInstalledExePath();
-                string targetDir = Path.GetDirectoryName(targetExe);
-                bool isFirstInstall = !File.Exists(targetExe);
-
-                if (!Directory.Exists(targetDir))
-                    Directory.CreateDirectory(targetDir);
-
-                string currentExe = Application.ExecutablePath;
-                if (!string.Equals(Path.GetFullPath(currentExe), Path.GetFullPath(targetExe), StringComparison.OrdinalIgnoreCase))
-                {
-                    File.Copy(currentExe, targetExe, true);
-                }
-
                 using (var key = Registry.CurrentUser.OpenSubKey(AutostartRegKey, true))
                 {
-                    if (key != null)
+                    if (key == null) return;
+                    string existing = key.GetValue(AutostartValueName) as string;
+                    if (string.IsNullOrWhiteSpace(existing)) return;
+
+                    string targetExe = AppConfig.GetInstalledExePath();
+                    string targetDir = Path.GetDirectoryName(targetExe);
+                    if (!Directory.Exists(targetDir)) Directory.CreateDirectory(targetDir);
+
+                    string currentExe = Application.ExecutablePath;
+                    if (!string.Equals(Path.GetFullPath(currentExe), Path.GetFullPath(targetExe), StringComparison.OrdinalIgnoreCase))
                     {
-                        string existing = key.GetValue(AutostartValueName) as string;
-                        if (isFirstInstall || !string.IsNullOrWhiteSpace(existing))
-                        {
-                            key.SetValue(AutostartValueName, "\"" + targetExe + "\"");
-                        }
+                        File.Copy(currentExe, targetExe, true);
                     }
+                    key.SetValue(AutostartValueName, "\"" + targetExe + "\"");
                 }
             }
             catch { }
@@ -1819,30 +1970,44 @@ namespace AkkuTray
 
         void ExitApp()
         {
+            _exiting = true;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             _pollTimer.Stop();
+            _pollTimer.Dispose();
+
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+                _settingsForm.Close();
+
             foreach (var ni in _trayIcons.Values)
-            {
-                ni.Visible = false;
-                ni.Dispose();
-            }
+                DisposeNotifyIcon(ni);
             _trayIcons.Clear();
-            if (_fallbackIcon != null)
-            {
-                _fallbackIcon.Visible = false;
-                _fallbackIcon.Dispose();
-            }
+
+            DisposeNotifyIcon(_fallbackIcon);
+            _fallbackIcon = null;
+
+            _menu.Dispose();
             _jabra.Dispose();
+            _invoker.Dispose();
             Application.Exit();
         }
     }
 
     static class Program
     {
+        const uint LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetDefaultDllDirectories(uint DirectoryFlags);
+
         [STAThread]
         static void Main()
         {
+            // Security: restrict default DLL search path for Win32 system DLLs to System32
+            try { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); } catch { }
+
+            string mutexName = "Local\\AkkuTray_" + Environment.UserName;
             bool createdNew;
-            using (var mutex = new Mutex(true, "AkkuTray_SingleInstance_Mutex", out createdNew))
+            using (var mutex = new Mutex(true, mutexName, out createdNew))
             {
                 if (!createdNew) return;
                 Application.EnableVisualStyles();

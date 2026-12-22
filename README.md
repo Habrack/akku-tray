@@ -13,8 +13,8 @@ A lightweight, zero-dependency Windows system tray utility that displays live ba
   - Select or deselect which detected devices appear in the taskbar
   - Switch UI language between **English**, **German (Deutsch)**, or **Automatic (System)**
   - Configure low-battery warning threshold and polling interval
-  - **Start with Windows:** Automatically copies `AkkuTray.exe` to `%LOCALAPPDATA%\AkkuTray\AkkuTray.exe` and manages the per-user autostart entry (`HKCU\...\Run`).
-- **Persistent Configuration:** Device visibility and preferences are stored in `%LOCALAPPDATA%\AkkuTray\config.ini`.
+  - **Start with Windows (opt-in):** When enabled in Settings, copies `AkkuTray.exe` to `%LOCALAPPDATA%\AkkuTray\AkkuTray.exe` and manages the per-user autostart entry (`HKCU\...\Run`).
+- **Persistent Configuration:** Device visibility and preferences are stored atomically in `%LOCALAPPDATA%\AkkuTray\config.ini`.
 
 ## Download & Run
 
